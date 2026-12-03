@@ -37,6 +37,11 @@
         </ul>
     {% endif %}
 
+    {% if registrazioni_chiuse %}
+    <p style="font-size:14px;color:var(--muted);margin:0;">
+        Le registrazioni sono temporaneamente sospese.
+    </p>
+    {% else %}
     <form method="POST" class="auth-form" id="register-form" novalidate>
         {% csrf_token %}
         <label for="reg-email">Email Junior Enterprise</label>
@@ -46,6 +51,7 @@
 
         <button type="submit" class="auth-button" id="register-submit">Verifica Email</button>
     </form>
+    {% endif %}
 
     <script>
     (function () {

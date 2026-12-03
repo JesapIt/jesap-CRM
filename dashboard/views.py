@@ -3,7 +3,8 @@ import re as _re
 from functools import wraps
 
 from django.contrib import messages
-from django.contrib.auth import authenticate, login
+from django.conf import settings
+from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
@@ -23,6 +24,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
+from . import accesso as acc
 from . import choices as ch
 from .forms import (
     LeadForm,
@@ -188,8 +190,20 @@ def login_view(request):
         user = authenticate(request, username=u, password=p) if u and p else None
         # is_active controllato dal backend (user_can_authenticate)
         if user is not None and user.is_active:
-            login(request, user)
-            return redirect(reverse("home"))
+            # Credenziali corrette non bastano: serve email istituzionale
+            # verificata + STATUS 'Associato' nel registro SOCI.
+            esito = acc.valuta_accesso(user)
+            if esito.ok:
+                login(request, user)
+                return redirect(reverse("home"))
+            if esito.motivo == acc.EMAIL_NON_VERIFICATA:
+                # Recuperabile: sessione aperta ma confinata alla verifica.
+                login(request, user)
+                messages.info(request, esito.messaggio)
+                return redirect(reverse("verifica_email"))
+            # Nessuna sessione creata.
+            messages.error(request, esito.messaggio)
+            return render(request, "dashboard/login.html")
 
         # Messaggio generico: non rivelare se l'utente esiste o la password è sbagliata
         messages.error(request, "Credenziali non valide.")
@@ -197,14 +211,40 @@ def login_view(request):
     return render(request, "dashboard/login.html")
 
 
+def _socio_registrabile(email):
+    """Socio che puo' creare un account: STATUS 'Associato' e non sospeso.
+
+    Non modifica nulla: legge SOCI e la lista `settings.SOCI_SOSPESI`.
+    """
+    qs = Socio.objects.filter(email_jesap__iexact=email, status__iexact="Associato")
+    sospesi = getattr(settings, "SOCI_SOSPESI", frozenset())
+    if sospesi:
+        qs = qs.exclude(id__in=sospesi)
+    return qs.exists()
+
+
 # --- 2. SUBSCRIBE STEP 1 (Check Database & Send Email) ---
 def register_step1(request):
+    # Blocco temporaneo: nessun nuovo account finche' gli STATUS SOCI non
+    # sono verificati. Default chiuso (settings.REGISTRAZIONI_APERTE).
+    if not getattr(settings, "REGISTRAZIONI_APERTE", False):
+        messages.info(
+            request,
+            "Le registrazioni sono temporaneamente sospese. "
+            "Contatta il CdA per ottenere un accesso.",
+        )
+        return render(
+            request,
+            "dashboard/register_step1.html",
+            {"registrazioni_chiuse": True},
+        )
+
     if request.method == "POST":
         # Sanitizzazione: trim + lowercase
         email = (request.POST.get("email") or "").strip().lower()
         generic_ok = "Se l'email è valida, riceverai un link per completare la registrazione."
 
-        if not email or not Socio.objects.filter(email_jesap__iexact=email).exists():
+        if not email or not _socio_registrabile(email):
             # Messaggio generico anti-enumerazione
             messages.success(request, generic_ok)
             return redirect("register_step1")
@@ -248,6 +288,88 @@ def register_step1(request):
     return render(request, "dashboard/register_step1.html")
 
 
+# ──────────────────────────────────────────────────────────────────────────
+#  VERIFICA DEL POSSESSO DELLA CASELLA @jesap.it
+#  Non basta scrivere un indirizzo istituzionale nel profilo: l'utente
+#  riceve un link firmato sulla propria casella @jesap.it e, aprendolo,
+#  dimostra di possederla. Nessun campo compilato dall'utente viene creduto.
+# ──────────────────────────────────────────────────────────────────────────
+_SALE_VERIFICA = 'jesap.verifica-email'
+
+
+@login_required
+def verifica_email(request):
+    user = request.user
+    esito = acc.valuta_accesso(user)
+    if esito.ok:
+        return redirect(reverse('home'))
+
+    email = (user.email or '').strip().lower()
+    if not acc.email_istituzionale(email):
+        # Senza indirizzo istituzionale non c'e' nulla da verificare.
+        messages.error(request, esito.messaggio)
+        return render(request, 'dashboard/verifica_email.html',
+                      {'inviabile': False})
+
+    if request.method == 'POST':
+        token = signing.TimestampSigner(salt=_SALE_VERIFICA).sign(
+            f'{user.pk}:{email}')
+        link = request.build_absolute_uri(
+            reverse('verifica_email_conferma', args=[token]))
+        try:
+            EmailMultiAlternatives(
+                subject='Conferma il tuo accesso al Gestionale JESAP',
+                body=(
+                    'Apri questo link per confermare che questa casella e tua '
+                    'e completare l accesso al CRM:\n\n'
+                    f'{link}\n\nIl link scade dopo 24 ore.'
+                ),
+                from_email=None,
+                to=[email],
+            ).send(fail_silently=False)
+            messages.success(
+                request,
+                'Ti abbiamo inviato un link di conferma sulla tua casella '
+                'istituzionale.',
+            )
+        except Exception:
+            logger.exception('Invio email di verifica fallito')
+            messages.error(
+                request,
+                'Errore tecnico con il server di posta. Riprova più tardi.',
+            )
+        return redirect(reverse('verifica_email'))
+
+    return render(request, 'dashboard/verifica_email.html', {'inviabile': True})
+
+
+@login_required
+def verifica_email_conferma(request, token):
+    try:
+        dato = signing.TimestampSigner(salt=_SALE_VERIFICA).unsign(
+            token, max_age=86400)
+    except (signing.SignatureExpired, signing.BadSignature):
+        messages.error(request, 'Link non valido o scaduto.')
+        return redirect(reverse('verifica_email'))
+
+    pk, _, email = dato.partition(':')
+    user = request.user
+    # Il link vale solo per l'utente a cui e' stato inviato.
+    if str(user.pk) != pk or (user.email or '').strip().lower() != email:
+        messages.error(request, 'Link non valido o scaduto.')
+        return redirect(reverse('verifica_email'))
+
+    acc.segna_email_verificata(user)
+    esito = acc.valuta_accesso(user)
+    if esito.ok:
+        messages.success(request, 'Casella confermata: accesso attivo.')
+        return redirect(reverse('home'))
+    # Email ora verificata ma il registro SOCI non autorizza: fuori.
+    logout(request)
+    messages.error(request, esito.messaggio)
+    return redirect(reverse('login'))
+
+
 # --- 3. SUBSCRIBE STEP 2 (Double Password & Create Account) ---
 def register_step2(request, token):
     try:
@@ -257,6 +379,18 @@ def register_step2(request, token):
         return redirect("register_step1")
 
     email_clean = email.strip().lower()
+
+    # Un token firmato prima del blocco non deve poter creare un account.
+    if not getattr(settings, "REGISTRAZIONI_APERTE", False):
+        messages.info(request, "Le registrazioni sono temporaneamente sospese.")
+        return redirect("login")
+
+    # Ricontrollo al momento della creazione: lo STATUS puo' essere cambiato
+    # tra step1 e step2.
+    if not _socio_registrabile(email_clean):
+        messages.error(request, "Link non valido o scaduto.")
+        return redirect("login")
+
     # Email già validata in step1 (formato nome.cognome@jesap.it firmato).
     short_username = email_clean.split("@", 1)[0]
     ctx = {"email": email}
@@ -285,7 +419,12 @@ def register_step2(request, token):
                 messages.error(request, err)
             return render(request, "dashboard/register_step2.html", ctx)
 
-        User.objects.create_user(username=short_username, email=email_clean, password=password)
+        nuovo = User.objects.create_user(
+            username=short_username, email=email_clean, password=password,
+        )
+        # Il link e' arrivato su quella casella e l'utente lo ha aperto:
+        # il possesso dell'indirizzo e' dimostrato.
+        acc.segna_email_verificata(nuovo)
         messages.success(request, f"Account creato! Il tuo username è: {short_username}")
         return redirect("login")
 
