@@ -68,6 +68,11 @@ urlpatterns = [
     path('register/', views.register_step1, name='register_step1'), # Step 1: Email check
     path('register/step2/<str:token>/', views.register_step2, name='register_step2'), # Step 2: Password setup
 
+    # Verifica del possesso della casella @jesap.it (obbligatoria per accedere)
+    path('verifica-email/', views.verifica_email, name='verifica_email'),
+    path('verifica-email/<str:token>/', views.verifica_email_conferma,
+         name='verifica_email_conferma'),
+
     # Logout
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),
 

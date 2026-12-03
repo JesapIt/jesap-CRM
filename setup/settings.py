@@ -77,6 +77,9 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'dashboard.audit.CurrentUserMiddleware',
+    # Dopo AuthenticationMiddleware: nega ogni richiesta autenticata che
+    # non sia di un socio Associato con email istituzionale verificata.
+    'dashboard.accesso.ControlloAccessoMiddleware',
 ]
 
 ROOT_URLCONF = 'setup.urls'
@@ -168,6 +171,30 @@ else:
         DATABASES["default"].setdefault("OPTIONS", {})
         DATABASES["default"]["OPTIONS"].setdefault("sslmode", os.getenv("PGSSLMODE", "require"))
 
+        # TLS con verifica del certificato: la CA arriva da SUPABASE_CA_PEM
+        # (variabile d'ambiente, PEM multiriga). Nessun certificato nel repo.
+        # Senza la variabile il comportamento resta quello di prima.
+        _ca_pem = (os.getenv("SUPABASE_CA_PEM") or "").strip().replace("\\n", "\n")
+        if _ca_pem.startswith("-----BEGIN CERTIFICATE-----"):
+            import tempfile
+
+            _ca_file = Path(tempfile.gettempdir()) / "supabase-ca.crt"
+            _atteso = _ca_pem + "\n"
+            try:
+                if not _ca_file.exists() or _ca_file.read_text() != _atteso:
+                    _ca_file.write_text(_atteso)
+                    _ca_file.chmod(0o600)
+                DATABASES["default"]["OPTIONS"]["sslrootcert"] = str(_ca_file)
+                DATABASES["default"]["OPTIONS"]["sslmode"] = os.getenv(
+                    "PGSSLMODE", "verify-full")
+            except OSError as _e:
+                print(f"[settings:tls] CA non scrivibile ({_e}): resto su "
+                      f"sslmode={DATABASES['default']['OPTIONS']['sslmode']}",
+                      file=sys.stderr, flush=True)
+        elif _ca_pem:
+            print("[settings:tls] SUPABASE_CA_PEM presente ma non in formato PEM: ignorata",
+                  file=sys.stderr, flush=True)
+
 # Startup log: quale DB sta usando l'app. Visibile nei Deploy Logs Railway.
 _engine = DATABASES["default"].get("ENGINE", "?")
 _host = DATABASES["default"].get("HOST", "(file)")
@@ -209,6 +236,32 @@ LOGIN_REDIRECT_URL = "home"
 
 # Link reset password valido 24h (come dichiarato nel testo dell'email).
 PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
+
+# ── Controllo accessi temporaneo (cutover 2026-11/12) ───────────────────
+# Nessuna di queste due impostazioni modifica il database: agiscono solo in
+# lettura sul campo SOCI.STATUS e su una lista di ID in env.
+#
+# REGISTRAZIONI_APERTE: finche' e' False nessun nuovo account puo' essere
+# creato (step1 non invia email, step2 rifiuta anche un token gia' firmato).
+# Default False: se la variabile non viene impostata su Railway il blocco
+# resta attivo, mai il contrario.
+REGISTRAZIONI_APERTE = _env('REGISTRAZIONI_APERTE', 'False') == 'True'
+
+# SOCI_SOSPESI: ID (matricole) dei soci il cui STATUS e' in verifica. Non si
+# registrano e, se hanno gia' un account, non ottengono alcun ruolo: per
+# get_socio() risultano senza socio collegato. Lista CSV di interi.
+SOCI_SOSPESI = frozenset(
+    int(x) for x in (
+        v.strip() for v in _env('SOCI_SOSPESI', '').split(',')
+    ) if x.isdigit()
+)
+
+# ACCESSO_EMERGENZA_USERNAMES: username di superuser ammessi anche senza
+# essere soci Associati. Default vuoto = nessuna eccezione. Ogni uso viene
+# loggato a livello WARNING. Procedura in ACCESSO_EMERGENZA.md.
+ACCESSO_EMERGENZA_USERNAMES = frozenset(
+    v.strip().lower() for v in _env('ACCESSO_EMERGENZA_USERNAMES', '').split(',') if v.strip()
+)
 
 # Sessione/Cookie hardening: HttpOnly sempre, Secure+SameSite in prod (DEBUG=False).
 # Django usa session cookies (server-side), nessun token in localStorage.

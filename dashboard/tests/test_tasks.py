@@ -9,6 +9,7 @@ from django.urls import reverse
 
 from dashboard import choices as ch
 from dashboard.models import Soci, Task
+from dashboard.tests.helpers import abilita_accesso
 
 User = get_user_model()
 
@@ -38,6 +39,7 @@ def giulia(db):
 def mario_client(client, mario):
     # Utente semplice (non editor/staff): per decisione deve poter fare tutto sulle task
     user = User.objects.create_user(username='mario.rossi', email=mario.email_jesap, password='Pwd!1234')
+    abilita_accesso(user)
     client.force_login(user)
     return client
 

@@ -73,3 +73,46 @@ def _log_delete(sender, instance, **kwargs):
     if sender not in AUDITED_MODELS:
         return
     write_log(instance, 'delete', changes=diff(snapshot(instance), {}))
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  La verifica dell'email vale per l'indirizzo verificato, non per l'utente:
+#  se l'indirizzo cambia (admin Django, management command, shell), la
+#  verifica decade e va rifatta sulla nuova casella.
+# ════════════════════════════════════════════════════════════════════════
+from django.contrib.auth import get_user_model  # noqa: E402
+from django.db import DatabaseError  # noqa: E402
+from django.db.models.signals import post_save, pre_save  # noqa: E402
+from django.dispatch import receiver  # noqa: E402
+
+_User = get_user_model()
+_FLAG = '_jesap_email_cambiata'
+
+
+@receiver(pre_save, sender=_User)
+def _rileva_cambio_email(sender, instance, **kwargs):
+    if not instance.pk:
+        return
+    try:
+        vecchia = (sender.objects.filter(pk=instance.pk)
+                   .values_list('email', flat=True).first())
+    except DatabaseError:
+        return
+    if vecchia is None:
+        return
+    cambiata = (vecchia or '').strip().lower() != (instance.email or '').strip().lower()
+    setattr(instance, _FLAG, cambiata)
+
+
+@receiver(post_save, sender=_User)
+def _revoca_verifica_su_cambio_email(sender, instance, **kwargs):
+    if not getattr(instance, _FLAG, False):
+        return
+    setattr(instance, _FLAG, False)
+    from dashboard.accesso import GRUPPO_EMAIL_VERIFICATA
+
+    try:
+        instance.groups.remove(
+            *instance.groups.filter(name=GRUPPO_EMAIL_VERIFICATA))
+    except DatabaseError:
+        pass
