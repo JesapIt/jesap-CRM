@@ -215,3 +215,18 @@ __marimo__/
 
 # Misc PDF stray files
 dashboard/templates/dashboard/pages/*.pdf
+
+# ── Igiene del repo (cutover 2026-11) ───────────────────────────────────
+# macOS
+.DS_Store
+# Repo git annidato creato per errore
+/CRM-JESAP/
+# Materiale di recupero: dump, export, certificati, segreti
+*.dump
+*.pem
+*.crt
+*.key
+*.p12
+sheets/
+reports/
+soci_sospesi*.txt

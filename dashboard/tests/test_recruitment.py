@@ -20,6 +20,7 @@ from dashboard.models import (
 from dashboard.permissions import RECRUITMENT_GROUP, can_access_recruitment
 from dashboard.recruitment import emails
 from dashboard.recruitment.intake import mappa_risposta
+from dashboard.tests.helpers import abilita_accesso
 
 User = get_user_model()
 _next_id = iter(range(100, 10_000))
@@ -34,6 +35,7 @@ def _socio_user(nome, cognome, ruolo='Junior Consultant', area='HR', status='Ass
                  area_di_appartenenza=area, status=status)
     socio.save()
     user = User.objects.create_user(username=f'{nome}.{cognome}'.lower(), email=socio.email_jesap, password='Pwd!1234')
+    abilita_accesso(user)
     return socio, user
 
 
@@ -119,8 +121,16 @@ def test_accesso_recruitment(client, ruolo, area, nel_gruppo, status, atteso):
         user.groups.add(Group.objects.get_or_create(name=RECRUITMENT_GROUP)[0])
     assert can_access_recruitment(user) is atteso
     client.force_login(user)
-    assert client.get(reverse('rec_home')).status_code == (200 if atteso else 403)
-    assert (reverse('rec_home') in client.get(reverse('tasks')).content.decode()) is atteso
+    resp = client.get(reverse('rec_home'))
+    if atteso:
+        assert resp.status_code == 200
+    elif status.lower() == 'associato':
+        assert resp.status_code == 403
+    else:
+        # Non piu' Associato: espulso dal CRM dal middleware.
+        assert resp.status_code == 302 and resp.url == reverse('login')
+    if status.lower() == 'associato':
+        assert (reverse('rec_home') in client.get(reverse('tasks')).content.decode()) is atteso
 
 
 @pytest.mark.django_db

@@ -11,6 +11,8 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 
 from dashboard import choices as ch
+from dashboard.models import Soci
+from dashboard.tests.helpers import abilita_accesso
 
 User = get_user_model()
 
@@ -21,10 +23,16 @@ User = get_user_model()
 
 @pytest.fixture
 def editor_user(db):
-    return User.objects.create_user(
-        username='editor', email='editor@jesap.it',
+    # Socio Associato + email verificata: requisiti di accesso al CRM.
+    socio = Soci(id=9001, nome_1='Editor', cognome='Jesap',
+                 ruolo='Junior Consultant', area_di_appartenenza='BD',
+                 status='Associato')
+    socio.save()
+    user = User.objects.create_user(
+        username='editor', email=socio.email_jesap,
         password='Pwd!1234', is_staff=True,
     )
+    return abilita_accesso(user)
 
 
 @pytest.fixture

@@ -1,0 +1,53 @@
+{% extends "dashboard/base_figma.html" %}
+
+{% block title %}Conferma casella | JESAP Gestionale{% endblock %}
+
+{% block head %}
+<style>
+    .auth-container { max-width: 440px; margin: 80px auto; padding: 40px 30px; background: #fff; border-radius: 12px; box-shadow: var(--shadow); border: 2px solid var(--soft-line); }
+    .auth-title { text-align: center; color: var(--brand); margin-top: 0; margin-bottom: 24px; font-size: 26px; font-weight: 700; }
+    .auth-form { display: flex; flex-direction: column; gap: 16px; }
+    .auth-button { height: 44px; border-radius: 8px; border: none; background: var(--brand); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    .auth-button:hover { background: var(--brand-ink); }
+    .messages { list-style: none; padding: 0; margin-bottom: 20px; }
+    .messages li { padding: 12px 15px; border-radius: 6px; margin-bottom: 10px; font-size: 14px; font-weight: 500; }
+    .messages li.error { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .messages li.success { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
+    .messages li.info { background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="auth-container">
+    <h2 class="auth-title">Conferma la tua casella @jesap.it</h2>
+
+    {% if messages %}
+        <ul class="messages">
+            {% for message in messages %}
+            <li{% if message.tags %} class="{{ message.tags }}"{% endif %}>{{ message }}</li>
+            {% endfor %}
+        </ul>
+    {% endif %}
+
+    <p style="font-size:14px;line-height:1.6;color:var(--ink);">
+        Per accedere al CRM devi confermare di possedere il tuo indirizzo
+        istituzionale <strong>@jesap.it</strong>. Ti inviamo un link su quella
+        casella: aprendolo completi la verifica.
+    </p>
+
+    {% if inviabile %}
+    <form method="POST" class="auth-form">
+        {% csrf_token %}
+        <button type="submit" class="auth-button">Inviami il link di conferma</button>
+    </form>
+    {% else %}
+    <p style="font-size:14px;color:var(--muted);">
+        Il tuo account non ha un indirizzo istituzionale: contatta il CdA.
+    </p>
+    {% endif %}
+
+    <p style="margin-top:20px;font-size:13px;text-align:center;">
+        <a href="{% url 'logout' %}">Esci</a>
+    </p>
+</div>
+{% endblock %}

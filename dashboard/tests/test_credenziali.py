@@ -8,6 +8,7 @@ from django.urls import reverse
 
 from dashboard.models import AuditLog, Credenziale, Soci
 from dashboard.permissions import can_access_credenziali
+from dashboard.tests.helpers import abilita_accesso
 
 User = get_user_model()
 
@@ -20,6 +21,7 @@ def _user_for(client, id_, nome, cognome, ruolo, status='Associato', area='BD'):
                  status=status, area_di_appartenenza=area)
     socio.save()
     user = User.objects.create_user(username=f'{nome}.{cognome}'.lower(), email=socio.email_jesap, password='Pwd!1234')
+    abilita_accesso(user)
     client.force_login(user)
     return user
 
@@ -58,14 +60,23 @@ def test_accesso_per_ruolo(client, ruolo, status, atteso):
     user = _user_for(client, 10, 'Test', 'Utente', ruolo, status=status)
     assert can_access_credenziali(user) is atteso
     resp = client.get(reverse('credenziali'))
-    assert resp.status_code == (200 if atteso else 403)
+    if atteso:
+        assert resp.status_code == 200
+    elif status.lower() == 'associato':
+        # Socio in carica senza il ruolo richiesto: entra nel CRM, non nell'area.
+        assert resp.status_code == 403
+    else:
+        # Non piu' Associato: il middleware lo espelle dal CRM, non solo dall'area.
+        assert resp.status_code == 302 and resp.url == reverse('login')
 
 
 @pytest.mark.django_db
 def test_superuser_senza_socio_non_accede(client):
     admin = User.objects.create_superuser('admin', 'admin@example.com', 'Pwd!1234')
     client.force_login(admin)
-    assert client.get(reverse('credenziali')).status_code == 403
+    # Nessun socio e email non istituzionale: fuori dal CRM, non solo dall'area.
+    resp = client.get(reverse('credenziali'))
+    assert resp.status_code == 302 and resp.url == reverse('login')
 
 
 @pytest.mark.django_db

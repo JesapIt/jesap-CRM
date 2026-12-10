@@ -13,11 +13,13 @@ from django.core import mail, signing
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from dashboard.forms import LeadForm, ProgettoForm, _parse_money_to_decimal
 from dashboard.models import AuditLog, Lead, Partnership, Progetti, Soci
+from dashboard.tests.helpers import abilita_accesso
 
 User = get_user_model()
 
@@ -26,11 +28,31 @@ User = get_user_model()
 # Fixtures
 # ============================================================
 
+def _socio_associato(nome, cognome, **kw):
+    """Socio nel registro con STATUS 'Associato'.
+
+    Il controllo accessi pretende una riga in SOCI: senza, il middleware
+    respinge anche uno staff. L'email dell'utente deve essere quella
+    calcolata dal registro, non una scritta a mano.
+    """
+    socio = Soci(nome_1=nome, cognome=cognome, ruolo='Junior Consultant',
+                 area_di_appartenenza='BD', status='Associato', **kw)
+    socio.save()
+    return socio
+
+
+def _utente_autorizzato(socio, username, **kw):
+    """Utente che supera il doppio controllo: casella verificata + registro."""
+    user = User.objects.create_user(
+        username=username, email=socio.email_jesap, password='Pwd!1234', **kw,
+    )
+    return abilita_accesso(user)
+
+
 @pytest.fixture
 def editor_client(client, db):
-    user = User.objects.create_user(
-        username='editor', email='editor@jesap.it', password='Pwd!1234', is_staff=True,
-    )
+    socio = _socio_associato('Editor', 'Jesap')
+    user = _utente_autorizzato(socio, 'editor', is_staff=True)
     client.force_login(user)
     return client
 
@@ -38,9 +60,8 @@ def editor_client(client, db):
 @pytest.fixture
 def member_client(client, db):
     """Utente loggato senza privilegi editor/admin."""
-    user = User.objects.create_user(
-        username='mario.rossi', email='mario.rossi@jesap.it', password='Pwd!1234',
-    )
+    socio = _socio_associato('Socio', 'Base')
+    user = _utente_autorizzato(socio, 'socio.base')
     client.force_login(user)
     return client
 
@@ -248,21 +269,27 @@ def _step2_url(email='mario.rossi@jesap.it'):
 
 
 @pytest.mark.django_db
+@override_settings(REGISTRAZIONI_APERTE=True)
 def test_register_step2_missing_password_does_not_crash(client):
+    _socio_associato('Mario', 'Rossi')
     r = client.post(_step2_url(), {})
     assert r.status_code == 200
     assert not User.objects.exists()
 
 
 @pytest.mark.django_db
+@override_settings(REGISTRAZIONI_APERTE=True)
 def test_register_step2_rejects_weak_password(client):
+    _socio_associato('Mario', 'Rossi')
     r = client.post(_step2_url(), {'password': '12345678', 'password_confirm': '12345678'})
     assert r.status_code == 200
     assert not User.objects.exists()
 
 
 @pytest.mark.django_db
+@override_settings(REGISTRAZIONI_APERTE=True)
 def test_register_step2_accepts_strong_password(client):
+    _socio_associato('Mario', 'Rossi')
     r = client.post(_step2_url(), {'password': 'Zq8!vLmw2', 'password_confirm': 'Zq8!vLmw2'})
     assert r.status_code == 302
     assert User.objects.filter(username='mario.rossi', email='mario.rossi@jesap.it').exists()
