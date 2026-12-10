@@ -196,6 +196,63 @@ python3 -m venv .venv
 
 Poi apri <http://127.0.0.1:8000/>. Test: `.venv/bin/python -m pytest`.
 
+### Doppio controllo accessi — leggere prima di dire "e' rotto"
+
+Dal dicembre 2026 per entrare nel CRM servono **entrambe** le condizioni:
+
+1. possesso **dimostrato** di una casella `@jesap.it` — l'utente apre un link
+   firmato ricevuto su quella casella; il dominio scritto nel profilo non basta;
+2. presenza nel registro `SOCI` con `STATUS='Associato'` e matricola non
+   compresa in `SOCI_SOSPESI`.
+
+Un middleware applica il controllo a **ogni** richiesta, admin Django compreso,
+ed e' fail-closed: se il registro non e' leggibile, l'accesso e' negato.
+
+In locale questo significa che **nessun utente appena creato entra**, nemmeno un
+superuser: viene mandato su `/verifica-email/`. Vale anche per quello creato da
+`bootstrap_admin`, che non e' nel registro `SOCI`. Due strade, entrambe
+verificate sui dati demo:
+
+```bash
+# A — superuser di sviluppo, via accesso di emergenza (la via breve)
+.venv/bin/python manage.py bootstrap_admin
+#   poi nel .env:  ACCESSO_EMERGENZA_USERNAMES=admin
+#   esito: admin  OK  accesso_emergenza
+
+# B — entrare come socio, cioe' esercitando il controllo vero
+#   setup_local_db --demo crea anche i soci anna.demo, luca.demo, sara.demo,
+#   gia' 'Associato' nel registro: manca solo la casella confermata.
+.venv/bin/python manage.py shell -c "\
+from django.contrib.auth import get_user_model; from dashboard import accesso as acc; \
+acc.segna_email_verificata(get_user_model().objects.get(username='anna.demo'))"
+#   esito: anna.demo  OK  ok
+
+# C — provare il flusso di registrazione completo
+#   REGISTRAZIONI_APERTE=True nel .env, poi registrati dall'interfaccia.
+#   Le email finiscono in console: il link di verifica si copia da li'.
+```
+
+La strada B e' quella da usare per sviluppare: la A salta il doppio controllo,
+quindi non fa emergere le regressioni che il controllo dovrebbe intercettare.
+
+Diagnosi di chi entra e chi no, in sola lettura:
+
+```bash
+.venv/bin/python manage.py accessi
+```
+
+Variabili che governano il controllo (tutte opzionali in locale, tutte
+fail-safe: il valore assente e' quello piu' restrittivo):
+
+| Variabile | Default | Effetto |
+|---|---|---|
+| `REGISTRAZIONI_APERTE` | `False` | se non impostata nessun account nuovo puo' essere creato |
+| `SOCI_SOSPESI` | vuota | CSV di matricole escluse dall'accesso |
+| `ACCESSO_EMERGENZA_USERNAMES` | vuota | superuser ammessi senza essere soci; vedi `ACCESSO_EMERGENZA.md` |
+
+Dettagli in `dashboard/accesso.py`, unico punto di decisione, e nei 65 test di
+`dashboard/tests/test_accesso.py`.
+
 > In SQLite `valore_ponderato` e `alert_follow_up` delle lead restano vuoti: li calcolano colonna GENERATED e trigger di Postgres.
 > Per puntare a Supabase imposta `DATABASE_URL` nel `.env` — attenzione: è il database di produzione.
 
@@ -282,6 +339,9 @@ Prima del merge, controlla:
 ---
 
 ## Deployment
+
+> Procedura operativa completa e sanificata: [`docs/DEPLOY_RAILWAY.md`](docs/DEPLOY_RAILWAY.md).
+> Architettura delle integrazioni Google: [`docs/GOOGLE_INTEGRATIONS.md`](docs/GOOGLE_INTEGRATIONS.md).
 
 ### Continuous Deployment
 

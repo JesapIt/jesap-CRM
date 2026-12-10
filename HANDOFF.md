@@ -1,4 +1,27 @@
-# HANDOFF — JESAP CRM (stato al 15/10/2026)
+# HANDOFF — JESAP CRM
+
+> **DOCUMENTO STORICO.** Descrive l'incidente delle email di accesso del
+> 15/10/2026 e il ripristino che ne e' seguito. **L'incidente e' chiuso.** Non
+> usare questo file come guida operativa: per lo stato corrente vedi
+> `README.md`, `docs/DEPLOY_RAILWAY.md` e `docs/GOOGLE_INTEGRATIONS.md`.
+>
+> ## Stato al 10/12/2026 — risolto
+>
+> | Allora | Oggi |
+> |---|---|
+> | Email di accesso non consegnate | Resend con dominio `jesap.it` verificato (DKIM, SPF, MX), invio via HTTP API `django-anymail`, non SMTP: Railway blocca l'SMTP in uscita |
+> | Mittente `noreply@jesap.it` non autorizzato | `DEFAULT_FROM_EMAIL = JESAP CRM <no-reply@jesap.it>`, su dominio verificato |
+> | Progetto Supabase sospeso per superamento del piano Free | Database ripristinato su un progetto nuovo; conteggi verificati contro il backup, zero scostamenti |
+> | Nessun controllo su chi accede | Doppio controllo casella istituzionale + registro `SOCI`, middleware su ogni richiesta, fail-closed |
+> | Connessione al database senza verifica del certificato | TLS `verify-full` con CA fornita via `SUPABASE_CA_PEM`; verificato lato client |
+>
+> Il project ref Supabase citato piu' sotto e' quello del **progetto vecchio,
+> sospeso**: non e' piu' in uso e non va contattato.
+
+---
+
+## Contenuto originale (15/10/2026)
+
 
 Documento di passaggio consegne. Da leggere insieme a `README.md` (architettura, setup, variabili) e `CLAUDE.md` (regole per l'agente).
 Le chat precedenti **non servono**: tutto ciò che contava è riassunto qui o è nella storia git.
