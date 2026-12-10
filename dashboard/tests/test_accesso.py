@@ -552,3 +552,154 @@ def test_sospensione_per_matricola_non_per_omonimia(client):
     with override_settings(SOCI_SOSPESI=_sospesi_da_env()):
         assert acc.valuta_accesso(_utente(sospeso)).motivo == acc.SOCIO_SOSPESO
         assert acc.valuta_accesso(_utente(libero)).ok is True
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  10. Accesso di emergenza: normalizzazione delle maiuscole
+#
+#  La lista arriva da env minuscolata da settings.py. Prima della correzione
+#  il confronto usava l'username grezzo, quindi un account con una sola
+#  maiuscola non corrispondeva mai e l'accesso di emergenza era inefficace
+#  proprio quando serviva. Il confronto e' ora case-insensitive, come
+#  l'autenticazione (EmailOrUsernameModelBackend usa username__iexact), ma
+#  rifiuta i casi ambigui.
+# ════════════════════════════════════════════════════════════════════════
+
+def _lista_env(valore):
+    """Costruisce la lista come fa setup/settings.py: strip + lower."""
+    return frozenset(v.strip().lower() for v in valore.split(',') if v.strip())
+
+
+def _superuser(username, **kw):
+    kw.setdefault('is_superuser', True)
+    kw.setdefault('is_staff', True)
+    return User.objects.create_user(
+        username=username, email='fuori.registro@esempio.it', password=PWD, **kw)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('username', ['sosadmin', 'SosAdmin', 'SOSADMIN', 'SoSaDmIn'])
+def test_emergenza_indipendente_dalle_maiuscole(username):
+    """Qualunque combinazione di maiuscole dell'username dichiarato entra."""
+    u = _superuser(username)
+    with override_settings(ACCESSO_EMERGENZA_USERNAMES=_lista_env('SosAdmin')):
+        esito = acc.valuta_accesso(u)
+    assert esito.ok is True and esito.motivo == acc.ACCESSO_EMERGENZA
+
+
+@pytest.mark.django_db
+def test_emergenza_non_ammette_username_diverso():
+    """La normalizzazione non allarga la lista: un altro username resta fuori."""
+    u = _superuser('altroadmin')
+    with override_settings(ACCESSO_EMERGENZA_USERNAMES=_lista_env('sosadmin')):
+        esito = acc.valuta_accesso(u)
+    assert esito.ok is False and esito.motivo != acc.ACCESSO_EMERGENZA
+
+
+@pytest.mark.django_db
+def test_emergenza_non_ammette_prefissi_o_sottostringhe():
+    """Nessun match parziale: il confronto e' sull'intero username."""
+    with override_settings(ACCESSO_EMERGENZA_USERNAMES=_lista_env('sosadmin')):
+        for nome in ('sosadmin2', 'xsosadmin', 'sosadmi', 'sos'):
+            u = _superuser(nome)
+            esito = acc.valuta_accesso(u)
+            assert esito.motivo != acc.ACCESSO_EMERGENZA, nome
+
+
+@pytest.mark.django_db
+def test_emergenza_richiede_superuser():
+    """Essere in lista non basta: senza is_superuser non si entra."""
+    u = _superuser('sosadmin', is_superuser=False)
+    with override_settings(ACCESSO_EMERGENZA_USERNAMES=_lista_env('sosadmin')):
+        esito = acc.valuta_accesso(u)
+    assert esito.ok is False and esito.motivo != acc.ACCESSO_EMERGENZA
+
+
+@pytest.mark.django_db
+def test_emergenza_non_riattiva_un_account_disattivato():
+    """is_active=False viene valutato prima di tutto il resto."""
+    u = _superuser('sosadmin', is_active=False)
+    with override_settings(ACCESSO_EMERGENZA_USERNAMES=_lista_env('sosadmin')):
+        esito = acc.valuta_accesso(u)
+    assert esito.ok is False and esito.motivo == acc.INATTIVO
+
+
+@pytest.mark.django_db
+def test_emergenza_negata_se_due_account_differiscono_solo_per_maiuscole():
+    """Identita' ambigua: si nega, non si indovina quale autorizzare."""
+    minuscolo = _superuser('sosadmin')
+    maiuscolo = User.objects.create_user(
+        username='SosAdmin', email='altro@esempio.it', password=PWD,
+        is_superuser=True, is_staff=True)
+    with override_settings(ACCESSO_EMERGENZA_USERNAMES=_lista_env('sosadmin')):
+        for u in (minuscolo, maiuscolo):
+            esito = acc.valuta_accesso(u)
+            assert esito.ok is False, u.get_username()
+            assert esito.motivo != acc.ACCESSO_EMERGENZA
+
+
+@pytest.mark.django_db
+def test_emergenza_vuota_non_ammette_nessuno():
+    """Default: lista vuota, nessuna eccezione per nessuno."""
+    u = _superuser('sosadmin')
+    with override_settings(ACCESSO_EMERGENZA_USERNAMES=frozenset()):
+        esito = acc.valuta_accesso(u)
+    assert esito.ok is False and esito.motivo != acc.ACCESSO_EMERGENZA
+
+
+@pytest.mark.django_db
+def test_emergenza_non_scavalca_la_sospensione_di_un_socio(client):
+    """Un socio sospeso NON diventa accessibile perche' l'username somiglia
+    a uno della lista: l'accesso ordinario resta chiuso."""
+    socio = _socio_matricola(MATRICOLE_SOSPESE[0], nome='Sospeso')
+    u = _utente(socio)                      # non superuser, email verificata
+    with override_settings(SOCI_SOSPESI=_sospesi_da_env(),
+                           ACCESSO_EMERGENZA_USERNAMES=_lista_env(
+                               u.get_username().upper())):
+        esito = acc.valuta_accesso(u)
+        assert esito.ok is False and esito.motivo == acc.SOCIO_SOSPESO
+        client.force_login(u)
+        assert client.get(reverse('home')).status_code == 302
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  11. Sospensione dopo la verifica dell'email
+#
+#  La verifica della casella non apre alcuna breccia: sospendere una
+#  matricola chiude l'accesso anche a chi ha gia' dimostrato il possesso
+#  dell'email e ha una sessione aperta. Dati sintetici.
+# ════════════════════════════════════════════════════════════════════════
+
+MATRICOLA_PROVA = 90020001
+
+
+@pytest.mark.django_db
+def test_sospensione_regge_dopo_verifica_email(client):
+    socio = _socio_matricola(MATRICOLA_PROVA, nome='Prova')
+    u = User.objects.create_user(username='u.prova', email=socio.email_jesap,
+                                password=PWD)
+
+    # 1. casella non confermata -> fuori
+    assert acc.valuta_accesso(u).motivo == acc.EMAIL_NON_VERIFICATA
+
+    # 2. casella confermata, matricola libera -> dentro
+    acc.segna_email_verificata(u)
+    assert acc.email_verificata(u) is True
+    assert acc.valuta_accesso(u).ok is True
+    client.force_login(u)
+    assert client.get(reverse('home')).status_code == 200
+
+    # 3. stessa casella, verifica ancora valida, matricola sospesa -> fuori
+    with override_settings(SOCI_SOSPESI=frozenset({MATRICOLA_PROVA})):
+        assert acc.email_verificata(u) is True
+        esito = acc.valuta_accesso(u)
+        assert esito.ok is False and esito.motivo == acc.SOCIO_SOSPESO
+        assert client.get(reverse('home')).status_code == 302
+        assert '_auth_user_id' not in client.session
+        r = client.post(reverse('login'), {'username': u.email, 'password': PWD})
+        assert r.status_code == 200 and '_auth_user_id' not in client.session
+        assert client.get('/admin/').status_code in (302, 403)
+
+    # 4. il registro SOCI non e' stato toccato
+    socio.refresh_from_db()
+    assert socio.status == 'Associato'

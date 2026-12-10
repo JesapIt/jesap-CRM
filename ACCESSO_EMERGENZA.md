@@ -23,11 +23,20 @@ ACCESSO_EMERGENZA_USERNAMES=<username>
 Valgono entrambe le condizioni, non una sola:
 
 - l'account deve essere **superuser** (`is_superuser=True`);
-- il suo `username` deve essere elencato nella variabile (CSV, confronto
-  in minuscolo).
+- l'account deve essere **attivo** (`is_active=True`);
+- il suo `username` deve essere elencato nella variabile (CSV). Il confronto
+  **ignora le maiuscole** su entrambi i lati, coerentemente con
+  l'autenticazione, che cerca l'utente con `username__iexact`.
 
 Un utente elencato ma non superuser **non** ottiene nulla. Un superuser non
-elencato **non** ottiene nulla. Il default è vuoto: nessuna eccezione attiva.
+elencato **non** ottiene nulla. Un account disattivato **non** ottiene nulla.
+Il confronto è sull'intero username: nessun match parziale. Il default è
+vuoto: nessuna eccezione attiva.
+
+Se esistono **due account che differiscono solo per le maiuscole**, l'identità
+è ambigua e l'accesso di emergenza viene **negato a entrambi**, con un
+`WARNING` nei log: non si indovina quale autorizzare. Lo stesso vale se il
+registro utenti non è leggibile.
 
 ## Tracciamento
 

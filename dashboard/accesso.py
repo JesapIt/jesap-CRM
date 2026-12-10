@@ -105,7 +105,45 @@ def segna_email_verificata(user) -> None:
 
 
 def _usernames_emergenza() -> frozenset:
-    return frozenset(getattr(settings, 'ACCESSO_EMERGENZA_USERNAMES', ()) or ())
+    """Lista di emergenza normalizzata a minuscole.
+
+    `settings` la minuscola gia'; qui si normalizza comunque, per non
+    dipendere da come la variabile viene costruita.
+    """
+    grezza = getattr(settings, 'ACCESSO_EMERGENZA_USERNAMES', ()) or ()
+    return frozenset(v.strip().lower() for v in grezza if v and v.strip())
+
+
+def emergenza_ammessa(user) -> bool:
+    """True se `user` e' un superuser esplicitamente in lista di emergenza.
+
+    Il confronto e' case-insensitive, come l'autenticazione: il backend
+    `EmailOrUsernameModelBackend` cerca con `username__iexact`. Confrontare
+    l'username grezzo contro una lista minuscolata rendeva l'accesso di
+    emergenza inefficace per qualunque username con una maiuscola.
+
+    Se due account differiscono solo per maiuscole, l'identita' e' ambigua:
+    l'accesso di emergenza viene NEGATO invece di indovinare quale dei due
+    autorizzare. Fail-closed anche su errore del database.
+    """
+    lista = _usernames_emergenza()
+    if not lista:
+        return False
+    if not getattr(user, 'is_superuser', False):
+        return False
+    nome = (user.get_username() or '').strip().lower()
+    if not nome or nome not in lista:
+        return False
+    try:
+        omonimi = type(user)._default_manager.filter(username__iexact=nome).count()
+    except DatabaseError:
+        log.exception('accesso di emergenza: registro utenti non leggibile')
+        return False
+    if omonimi > 1:
+        log.warning('accesso di emergenza NEGATO: %d account con username '
+                    'equivalente a meno delle maiuscole', omonimi)
+        return False
+    return True
 
 
 def socio_autorizzato(email: str):
@@ -148,7 +186,7 @@ def valuta_accesso(user) -> Esito:
         return Esito(False, INATTIVO)
 
     # Accesso amministrativo di emergenza: vedi ACCESSO_EMERGENZA.md.
-    if user.is_superuser and user.get_username() in _usernames_emergenza():
+    if emergenza_ammessa(user):
         log.warning('accesso di emergenza usato da un superuser')
         return Esito(True, ACCESSO_EMERGENZA)
 
